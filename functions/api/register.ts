@@ -15,14 +15,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const password = body.password ?? "";
 
     if (!email || !email.includes("@") || password.length < 8) {
-      return json({ error: "请输入有效邮箱，密码至少 8 位。" }, { status: 400 });
+      return json({ error: "请输入有效邮箱，密码至少 8 位。", code: "invalid_registration" }, { status: 400 });
     }
 
     const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?")
       .bind(email)
       .first();
     if (existing) {
-      return json({ error: "这个邮箱已经注册，可以直接登录。" }, { status: 409 });
+      return json({ error: "这个邮箱已经注册，可以直接登录。", code: "email_taken" }, { status: 409 });
     }
 
     const userId = createId();
@@ -63,6 +63,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     );
   } catch (error) {
     console.error(error);
-    return json({ error: "注册失败，请稍后再试。" }, { status: 500 });
+    return json({ error: "注册失败，请稍后再试。", code: "register_failed" }, { status: 500 });
   }
 };

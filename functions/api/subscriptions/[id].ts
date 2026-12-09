@@ -11,7 +11,7 @@ function normalizeSubscription(body: Partial<Subscription>) {
   const currency = body.currency;
   const cycle = body.cycle;
   const paidAt = body.paidAt;
-  const paymentMethod = body.paymentMethod?.trim() || "未记录";
+  const paymentMethod = body.paymentMethod?.trim() ?? "";
 
   if (
     !name ||
@@ -40,7 +40,7 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env, params })
   const body = (await request.json().catch(() => ({}))) as Partial<Subscription>;
   const item = normalizeSubscription(body);
   if (!item) {
-    return json({ error: "订阅信息不完整。" }, { status: 400 });
+    return json({ error: "订阅信息不完整。", code: "invalid_subscription" }, { status: 400 });
   }
 
   const result = await env.DB.prepare(
@@ -62,7 +62,7 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env, params })
     .run();
 
   if (result.meta.changes === 0) {
-    return json({ error: "订阅不存在。" }, { status: 404 });
+    return json({ error: "订阅不存在。", code: "subscription_not_found" }, { status: 404 });
   }
 
   return json({ subscription: { id, ...item } });

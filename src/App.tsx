@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Lang, Messages, getMessages, loadLang, locale, saveLang } from "./i18n";
 
 type Currency = "USD" | "CNY" | "HKD";
 type BillingCycle = "monthly" | "yearly";
@@ -20,11 +21,7 @@ type Settings = { baseCurrency: Currency; rates: Rates };
 const currencies: Currency[] = ["CNY", "USD", "HKD"];
 const defaultRates: Rates = { CNY: 1, USD: 7.25, HKD: 0.93 };
 const defaultSettings: Settings = { baseCurrency: "CNY", rates: defaultRates };
-
-const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
-  month: "short",
-  day: "numeric",
-});
+const HOME_URL = "/";
 
 function addMonths(date: Date, months: number) {
   const next = new Date(date);
@@ -73,12 +70,16 @@ function monthlyEquivalent(item: Subscription, baseCurrency: Currency, rates: Ra
   return item.cycle === "monthly" ? normalized : normalized / 12;
 }
 
-function formatMoney(amount: number, currency: Currency) {
-  return new Intl.NumberFormat("zh-CN", {
+function formatMoney(amount: number, currency: Currency, lang: Lang) {
+  return new Intl.NumberFormat(locale(lang), {
     style: "currency",
     currency,
     maximumFractionDigits: amount > 100 ? 0 : 2,
   }).format(amount);
+}
+
+function formatDay(date: Date, lang: Lang) {
+  return new Intl.DateTimeFormat(locale(lang), { month: "short", day: "numeric" }).format(date);
 }
 
 function buildForecast(items: Subscription[], baseCurrency: Currency, rates: Rates) {
@@ -87,7 +88,7 @@ function buildForecast(items: Subscription[], baseCurrency: Currency, rates: Rat
     const date = new Date(today.getFullYear(), today.getMonth() + index, 1);
     return {
       key: monthKey(date),
-      label: `${date.getMonth() + 1}月`,
+      date,
       total: 0,
     };
   });
@@ -118,8 +119,12 @@ function blankForm(): Subscription {
   };
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+const API_BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+let errorMessages: Record<string, string> = {};
+
+async function api<T>(path: string, init?: RequestInit, fallbackError = "Request failed"): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "content-type": "application/json",
@@ -127,14 +132,78 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
 
-  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!response.ok) {
-    throw new Error(data.error ?? "请求失败，请稍后再试。");
+    throw new Error((data.code && errorMessages[data.code]) || data.error || fallbackError);
   }
   return data;
 }
 
+// Older rows stored the Chinese placeholder instead of an empty string.
+function paymentLabel(value: string, t: Messages) {
+  return !value || value === "未记录" ? t.notRecorded : value;
+}
+
+function urgency(days: number) {
+  if (days <= 3) return "is-urgent";
+  if (days <= 7) return "is-soon";
+  return "";
+}
+
+function TopBar({
+  t,
+  lang,
+  onLang,
+  user,
+  onLogout,
+}: {
+  t: Messages;
+  lang: Lang;
+  onLang: (lang: Lang) => void;
+  user?: User | null;
+  onLogout?: () => void;
+}) {
+  return (
+    <header className="topbar">
+      <div className="wrap topbar-inner">
+        <a className="home-link" href={HOME_URL}>
+          <span className="brand-mark" aria-hidden="true">ZH</span>
+          <span className="home-text">{t.backHome}</span>
+        </a>
+        <span className="crumb" aria-hidden="true">/</span>
+        <span className="app-name">{t.appName}</span>
+        <div className="topbar-actions">
+          <div className="lang-switch" role="group" aria-label="Language">
+            {(["en", "zh"] as Lang[]).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={lang === value}
+                onClick={() => onLang(value)}
+              >
+                {value === "en" ? "EN" : "中文"}
+              </button>
+            ))}
+          </div>
+          {user && onLogout && (
+            <div className="user-menu">
+              <span className="avatar" aria-hidden="true">{user.email.slice(0, 1).toUpperCase()}</span>
+              <span className="user-email">{user.email}</span>
+              <button className="btn btn-quiet" type="button" onClick={onLogout}>
+                {t.signOut}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
+
 export default function App() {
+  const [lang, setLang] = useState<Lang>(() => loadLang());
+  const t = getMessages(lang);
+  errorMessages = t.errors;
   const [user, setUser] = useState<User | null>(null);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authEmail, setAuthEmail] = useState("");
@@ -147,10 +216,21 @@ export default function App() {
   const [rates, setRates] = useState<Rates>(defaultSettings.rates);
   const [draft, setDraft] = useState<Subscription>(() => blankForm());
   const [editingId, setEditingId] = useState<string | null>(null);
+  const formRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     void bootstrap();
   }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = locale(lang);
+    document.title = `${t.appName} — aitrd.xyz`;
+  }, [lang, t.appName]);
+
+  function changeLang(next: Lang) {
+    setLang(next);
+    saveLang(next);
+  }
 
   async function bootstrap() {
     setLoading(true);
@@ -201,6 +281,7 @@ export default function App() {
     [subscriptions, today],
   );
   const maxForecast = Math.max(...forecast.map((item) => item.total), 1);
+  const dueSoonCount = upcoming.filter((item) => daysBetween(item.renewal, today) <= 30).length;
 
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -213,12 +294,13 @@ export default function App() {
           method: "POST",
           body: JSON.stringify({ email: authEmail, password: authPassword }),
         },
+        t.authFailed,
       );
       setUser(result.user);
       setAuthPassword("");
       await loadDashboard();
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : "认证失败。");
+      setAuthError(error instanceof Error ? error.message : t.authFailed);
     } finally {
       setSaving(false);
     }
@@ -246,7 +328,7 @@ export default function App() {
     const normalizedDraft = {
       ...draft,
       name: draft.name.trim(),
-      paymentMethod: draft.paymentMethod.trim() || "未记录",
+      paymentMethod: draft.paymentMethod.trim(),
       amount: Number(draft.amount),
     };
 
@@ -286,62 +368,99 @@ export default function App() {
     const { id, name, amount, currency, cycle, paidAt, paymentMethod } = item;
     setDraft({ id, name, amount, currency, cycle, paidAt, paymentMethod });
     setEditingId(item.id);
-    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function cancelEdit() {
+    setDraft(blankForm());
+    setEditingId(null);
   }
 
   async function removeItem(id: string) {
     await api(`/api/subscriptions/${id}`, { method: "DELETE" });
     setSubscriptions((items) => items.filter((item) => item.id !== id));
     if (editingId === id) {
-      setDraft(blankForm());
-      setEditingId(null);
+      cancelEdit();
     }
   }
 
   if (loading) {
     return (
-      <main className="shell">
-        <section className="panel auth-panel">
-          <p className="eyebrow">Loading cockpit</p>
-          <h1>正在打开看板</h1>
-        </section>
-      </main>
+      <>
+        <TopBar t={t} lang={lang} onLang={changeLang} />
+        <main className="wrap loading">
+          <span className="spinner" aria-hidden="true" />
+          <p>{t.loading}</p>
+        </main>
+      </>
     );
   }
 
   if (!user) {
     return (
-      <main className="shell auth-shell">
-        <section className="panel auth-panel">
-          <div>
-            <p className="eyebrow">Subscription cockpit</p>
-            <h1>月度支出看板</h1>
-          </div>
-          <form className="auth-form" onSubmit={submitAuth}>
-            <h2>{authMode === "login" ? "登录" : "创建账户"}</h2>
-            <label>
-              邮箱
+      <>
+        <TopBar t={t} lang={lang} onLang={changeLang} />
+        <main className="wrap auth">
+          <section className="auth-intro">
+            <p className="eyebrow">{t.appName}</p>
+            <h1>{t.authTitle}</h1>
+            <p className="lede">{t.authLede}</p>
+            <ul className="checklist">
+              {t.authPoints.map((point) => (
+                <li key={point}>{point}</li>
+              ))}
+            </ul>
+          </section>
+          <form className="card auth-card" onSubmit={submitAuth}>
+            <div className="segmented" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "login"}
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError("");
+                }}
+              >
+                {t.signIn}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "register"}
+                onClick={() => {
+                  setAuthMode("register");
+                  setAuthError("");
+                }}
+              >
+                {t.createAccount}
+              </button>
+            </div>
+            <label className="field">
+              <span>{t.email}</span>
               <input
                 type="email"
+                autoComplete="email"
                 value={authEmail}
                 onChange={(event) => setAuthEmail(event.target.value)}
                 placeholder="you@example.com"
                 required
               />
             </label>
-            <label>
-              密码
+            <label className="field">
+              <span>{t.password}</span>
               <input
                 type="password"
+                autoComplete={authMode === "login" ? "current-password" : "new-password"}
                 value={authPassword}
                 onChange={(event) => setAuthPassword(event.target.value)}
-                placeholder="至少 8 位"
+                placeholder={t.passwordHint}
                 required
               />
             </label>
-            {authError && <p className="error">{authError}</p>}
-            <button type="submit" disabled={saving}>
-              {saving ? "处理中..." : authMode === "login" ? "登录" : "注册并进入"}
+            {authError && <p className="error" role="alert">{authError}</p>}
+            <button className="btn btn-primary btn-block" type="submit" disabled={saving}>
+              {saving ? t.working : authMode === "login" ? t.signInCta : t.registerCta}
             </button>
             <button
               className="text-button"
@@ -351,279 +470,282 @@ export default function App() {
                 setAuthError("");
               }}
             >
-              {authMode === "login" ? "还没有账户？创建一个" : "已有账户？返回登录"}
+              {authMode === "login" ? t.toRegister : t.toLogin}
             </button>
           </form>
-        </section>
-      </main>
+        </main>
+      </>
     );
   }
 
   return (
-    <main className="shell">
-      <section className="hero panel">
-        <div>
-          <p className="eyebrow">Subscription cockpit</p>
-          <h1>月度支出看板</h1>
-        </div>
-        <div className="hero-card">
-          <div className="user-strip">
-            <span>{user.email}</span>
-            <button className="logout" type="button" onClick={logout}>
-              退出
-            </button>
-          </div>
-          <span>本月等效支出</span>
-          <strong>{formatMoney(monthlyTotal, baseCurrency)}</strong>
-          <small>按年约 {formatMoney(yearlyTotal, baseCurrency)}</small>
-        </div>
-      </section>
+    <>
+      <TopBar t={t} lang={lang} onLang={changeLang} user={user} onLogout={() => void logout()} />
+      <main className="wrap dashboard">
+        <section className="kpis">
+          <article className="kpi kpi-hero">
+            <span className="kpi-label">{t.monthlySpend}</span>
+            <strong className="kpi-value">{formatMoney(monthlyTotal, baseCurrency, lang)}</strong>
+            <small>{t.perYear(formatMoney(yearlyTotal, baseCurrency, lang))}</small>
+          </article>
+          <article className="kpi">
+            <span className="kpi-label">{t.active}</span>
+            <strong className="kpi-value">{subscriptions.length}</strong>
+            <small>{t.monthlyCount(subscriptions.filter((item) => item.cycle === "monthly").length)}</small>
+          </article>
+          <article className="kpi">
+            <span className="kpi-label">{t.nextRenewal}</span>
+            <strong className="kpi-value">{upcoming[0] ? formatDay(upcoming[0].renewal, lang) : "—"}</strong>
+            <small>{upcoming[0]?.name ?? t.none}</small>
+          </article>
+          <article className="kpi">
+            <span className="kpi-label">{t.dueSoon}</span>
+            <strong className="kpi-value">{dueSoonCount}</strong>
+            <small>{t.dueSoonHint}</small>
+          </article>
+        </section>
 
-      <section className="toolbar panel">
-        <label>
-          总支出币种
-          <select
-            value={baseCurrency}
-            onChange={(event) =>
-              void persistSettings({
-                baseCurrency: event.target.value as Currency,
-                rates,
-              })
-            }
-          >
-            {currencies.map((currency) => (
-              <option key={currency} value={currency}>
-                {currency}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="rates">
-          {currencies.map((currency) => (
-            <label key={currency}>
-              1 {currency} = ¥
-              <input
-                type="number"
-                min="0.0001"
-                step="0.0001"
-                value={rates[currency]}
-                onChange={(event) => {
-                  const nextRates = {
-                    ...rates,
-                    [currency]: Number(event.target.value) || rates[currency],
-                  };
-                  void persistSettings({ baseCurrency, rates: nextRates });
-                }}
-              />
-            </label>
-          ))}
-        </div>
-      </section>
-
-      <section className="metrics">
-        <article className="metric panel">
-          <span>订阅数量</span>
-          <strong>{subscriptions.length}</strong>
-          <small>月付 {subscriptions.filter((item) => item.cycle === "monthly").length} 个</small>
-        </article>
-        <article className="metric panel">
-          <span>最近续费</span>
-          <strong>{upcoming[0] ? dateFormatter.format(upcoming[0].renewal) : "-"}</strong>
-          <small>{upcoming[0]?.name ?? "暂无订阅"}</small>
-        </article>
-        <article className="metric panel">
-          <span>30 天内到期</span>
-          <strong>
-            {upcoming.filter((item) => daysBetween(item.renewal, today) <= 30).length}
-          </strong>
-          <small>需要留意的自动扣费</small>
-        </article>
-      </section>
-
-      <section className="grid">
-        <article className="panel chart-panel">
-          <div className="section-title">
-            <div>
-              <p className="eyebrow">12-month forecast</p>
-              <h2>未来支出走势图</h2>
-            </div>
-          </div>
-          <div className="bars">
-            {forecast.map((month) => (
-              <div className="bar-wrap" key={month.key}>
-                <span>{formatMoney(month.total, baseCurrency)}</span>
-                <div
-                  className="bar"
-                  style={{ height: `${Math.max((month.total / maxForecast) * 100, 4)}%` }}
-                />
-                <small>{month.label}</small>
-              </div>
-            ))}
-          </div>
-        </article>
-
-        <article className="panel timeline-panel">
-          <div className="section-title">
-            <div>
-              <p className="eyebrow">Renewal timeline</p>
-              <h2>续费时间线</h2>
-            </div>
-          </div>
-          <div className="timeline">
-            {upcoming.map((item) => {
-              const daysLeft = daysBetween(item.renewal, today);
-              return (
-                <div className="timeline-item" key={item.id}>
-                  <div className="dot" />
-                  <div>
-                    <strong>{item.name}</strong>
-                    <span>
-                      {dateFormatter.format(item.renewal)}，还有 {daysLeft} 天
-                    </span>
-                  </div>
-                  <b>
-                    {formatMoney(
-                      convert(item.amount, item.currency, baseCurrency, rates),
-                      baseCurrency,
-                    )}
-                  </b>
+        <div className="layout">
+          <div className="main-col">
+            <section className="card">
+              <header className="card-head">
+                <div>
+                  <h2>{t.forecast}</h2>
+                  <p className="muted">{t.forecastHint} · {baseCurrency}</p>
                 </div>
-              );
-            })}
-          </div>
-        </article>
-      </section>
+              </header>
+              <div className="chart" role="img" aria-label={t.forecast}>
+                {forecast.map((month, index) => (
+                  <div
+                    className={`chart-col${index === 0 ? " is-current" : ""}`}
+                    key={month.key}
+                    title={`${t.monthLabel(month.date)} · ${formatMoney(month.total, baseCurrency, lang)}`}
+                  >
+                    <span className="chart-value">{formatMoney(month.total, baseCurrency, lang)}</span>
+                    <div className="chart-track">
+                      <div
+                        className="chart-bar"
+                        style={{ height: `${Math.max((month.total / maxForecast) * 100, 2)}%` }}
+                      />
+                    </div>
+                    <small>{t.monthLabel(month.date)}</small>
+                  </div>
+                ))}
+              </div>
+            </section>
 
-      <section className="panel table-panel">
-        <div className="section-title">
-          <div>
-            <p className="eyebrow">Inventory</p>
-            <h2>订阅清单</h2>
+            <section className="card card-flush">
+              <header className="card-head">
+                <div>
+                  <h2>{t.inventory}</h2>
+                  <p className="muted">{subscriptions.length}</p>
+                </div>
+              </header>
+              {upcoming.length === 0 ? (
+                <p className="empty">{t.empty}</p>
+              ) : (
+                <div className="table" role="table">
+                  <div className="tr th" role="row">
+                    <span role="columnheader">{t.colName}</span>
+                    <span role="columnheader">{t.colCost}</span>
+                    <span role="columnheader">{t.colCycle}</span>
+                    <span role="columnheader">{t.colPayment}</span>
+                    <span role="columnheader">{t.colRenewal}</span>
+                    <span role="columnheader" className="sr-only">{t.edit}</span>
+                  </div>
+                  {upcoming.map((item) => {
+                    const days = daysBetween(item.renewal, today);
+                    return (
+                      <div className={`tr${editingId === item.id ? " is-editing" : ""}`} role="row" key={item.id}>
+                        <span className="cell-name" role="cell">
+                          <span className="logo" aria-hidden="true">{item.name.slice(0, 1).toUpperCase()}</span>
+                          {item.name}
+                        </span>
+                        <span className="cell-cost" role="cell">
+                          <b>{formatMoney(item.amount, item.currency, lang)}</b>
+                          <em>
+                            {formatMoney(monthlyEquivalent(item, baseCurrency, rates), baseCurrency, lang)}
+                            {t.perMonth}
+                          </em>
+                        </span>
+                        <span role="cell">
+                          <span className={`badge ${item.cycle}`}>{item.cycle === "monthly" ? t.monthly : t.yearly}</span>
+                        </span>
+                        <span className="cell-muted" role="cell">{paymentLabel(item.paymentMethod, t)}</span>
+                        <span className="cell-renewal" role="cell">
+                          <span>{toISODate(item.renewal)}</span>
+                          <span className={`pill ${urgency(days)}`}>{t.inDays(days)}</span>
+                        </span>
+                        <span className="cell-actions" role="cell">
+                          <button className="btn btn-quiet btn-sm" type="button" onClick={() => editItem(item)}>
+                            {t.edit}
+                          </button>
+                          <button className="btn btn-quiet btn-sm btn-danger" type="button" onClick={() => void removeItem(item.id)}>
+                            {t.remove}
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
-        </div>
-        <div className="table">
-          <div className="row head">
-            <span>名称</span>
-            <span>费用</span>
-            <span>周期</span>
-            <span>付款方式</span>
-            <span>下次续费</span>
-            <span>操作</span>
-          </div>
-          {upcoming.map((item) => (
-            <div className="row" key={item.id}>
-              <span className="name">{item.name}</span>
-              <span>
-                {formatMoney(item.amount, item.currency)}
-                <em>{formatMoney(monthlyEquivalent(item, baseCurrency, rates), baseCurrency)}/月</em>
-              </span>
-              <span>{item.cycle === "monthly" ? "月付" : "年付"}</span>
-              <span>{item.paymentMethod}</span>
-              <span>{toISODate(item.renewal)}</span>
-              <span className="actions">
-                <button type="button" onClick={() => editItem(item)}>
-                  编辑
-                </button>
-                <button type="button" onClick={() => void removeItem(item.id)}>
-                  删除
-                </button>
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
 
-      <section className="panel form-panel">
-        <div className="section-title">
-          <div>
-            <p className="eyebrow">Control room</p>
-            <h2>{editingId ? "编辑订阅" : "新增订阅"}</h2>
-          </div>
-          {editingId && (
-            <button
-              className="ghost"
-              type="button"
-              onClick={() => {
-                setDraft(blankForm());
-                setEditingId(null);
-              }}
-            >
-              取消编辑
-            </button>
-          )}
+          <aside className="side-col">
+            <section className={`card form-card${editingId ? " is-editing" : ""}`} ref={formRef}>
+              <header className="card-head">
+                <h2>{editingId ? t.editTitle : t.addTitle}</h2>
+                {editingId && (
+                  <button className="btn btn-quiet btn-sm" type="button" onClick={cancelEdit}>
+                    {t.cancel}
+                  </button>
+                )}
+              </header>
+              <form className="form-grid" onSubmit={handleSubmit}>
+                <label className="field span-2">
+                  <span>{t.name}</span>
+                  <input
+                    value={draft.name}
+                    onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                    placeholder={t.namePlaceholder}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>{t.amount}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={draft.amount}
+                    onChange={(event) => setDraft({ ...draft, amount: Number(event.target.value) })}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>{t.currency}</span>
+                  <select
+                    value={draft.currency}
+                    onChange={(event) => setDraft({ ...draft, currency: event.target.value as Currency })}
+                  >
+                    {currencies.map((currency) => (
+                      <option key={currency} value={currency}>
+                        {currency}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>{t.cycle}</span>
+                  <select
+                    value={draft.cycle}
+                    onChange={(event) => setDraft({ ...draft, cycle: event.target.value as BillingCycle })}
+                  >
+                    <option value="monthly">{t.monthly}</option>
+                    <option value="yearly">{t.yearly}</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>{t.paidAt}</span>
+                  <input
+                    type="date"
+                    value={draft.paidAt}
+                    onChange={(event) => setDraft({ ...draft, paidAt: event.target.value })}
+                    required
+                  />
+                </label>
+                <label className="field span-2">
+                  <span>{t.payment}</span>
+                  <input
+                    value={draft.paymentMethod}
+                    onChange={(event) => setDraft({ ...draft, paymentMethod: event.target.value })}
+                    placeholder={t.paymentPlaceholder}
+                  />
+                </label>
+                <button className="btn btn-primary btn-block span-2" type="submit" disabled={saving}>
+                  {saving ? t.saving : editingId ? t.save : t.add}
+                </button>
+              </form>
+            </section>
+
+            <section className="card">
+              <header className="card-head">
+                <h2>{t.upcoming}</h2>
+              </header>
+              {upcoming.length === 0 ? (
+                <p className="empty">{t.none}</p>
+              ) : (
+                <ol className="renewals">
+                  {upcoming.slice(0, 6).map((item) => {
+                    const days = daysBetween(item.renewal, today);
+                    return (
+                      <li key={item.id}>
+                        <span className={`renewal-dot ${urgency(days)}`} aria-hidden="true" />
+                        <div>
+                          <strong>{item.name}</strong>
+                          <span className="muted">
+                            {formatDay(item.renewal, lang)} · {t.inDays(days)}
+                          </span>
+                        </div>
+                        <b>{formatMoney(convert(item.amount, item.currency, baseCurrency, rates), baseCurrency, lang)}</b>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
+
+            <section className="card">
+              <header className="card-head">
+                <h2>{t.settings}</h2>
+              </header>
+              <div className="settings">
+                <label className="field">
+                  <span>{t.displayCurrency}</span>
+                  <div className="segmented">
+                    {currencies.map((currency) => (
+                      <button
+                        key={currency}
+                        type="button"
+                        aria-selected={baseCurrency === currency}
+                        onClick={() => void persistSettings({ baseCurrency: currency, rates })}
+                      >
+                        {currency}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                <p className="muted small">{t.ratesHint}</p>
+                <div className="rates">
+                  {currencies.map((currency) => (
+                    <label className="rate" key={currency}>
+                      <span>1 {currency} =</span>
+                      <input
+                        type="number"
+                        min="0.0001"
+                        step="0.0001"
+                        inputMode="decimal"
+                        value={rates[currency]}
+                        disabled={currency === "CNY"}
+                        onChange={(event) => {
+                          const nextRates = {
+                            ...rates,
+                            [currency]: Number(event.target.value) || rates[currency],
+                          };
+                          void persistSettings({ baseCurrency, rates: nextRates });
+                        }}
+                      />
+                      <span className="muted">CNY</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </section>
+          </aside>
         </div>
-        <form onSubmit={handleSubmit}>
-          <label>
-            名称
-            <input
-              value={draft.name}
-              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-              placeholder="例如 ChatGPT"
-              required
-            />
-          </label>
-          <label>
-            金额
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={draft.amount}
-              onChange={(event) => setDraft({ ...draft, amount: Number(event.target.value) })}
-              required
-            />
-          </label>
-          <label>
-            币种
-            <select
-              value={draft.currency}
-              onChange={(event) =>
-                setDraft({ ...draft, currency: event.target.value as Currency })
-              }
-            >
-              {currencies.map((currency) => (
-                <option key={currency} value={currency}>
-                  {currency}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            周期
-            <select
-              value={draft.cycle}
-              onChange={(event) =>
-                setDraft({ ...draft, cycle: event.target.value as BillingCycle })
-              }
-            >
-              <option value="monthly">月付</option>
-              <option value="yearly">年付</option>
-            </select>
-          </label>
-          <label>
-            最近付款日
-            <input
-              type="date"
-              value={draft.paidAt}
-              onChange={(event) => setDraft({ ...draft, paidAt: event.target.value })}
-              required
-            />
-          </label>
-          <label>
-            付款方式
-            <input
-              value={draft.paymentMethod}
-              onChange={(event) =>
-                setDraft({ ...draft, paymentMethod: event.target.value })
-              }
-              placeholder="Wechat / Visa / Bitget"
-            />
-          </label>
-          <button type="submit" disabled={saving}>
-            {saving ? "保存中..." : editingId ? "保存修改" : "添加订阅"}
-          </button>
-        </form>
-      </section>
-    </main>
+      </main>
+    </>
   );
 }

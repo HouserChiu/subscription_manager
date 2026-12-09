@@ -33,7 +33,7 @@ function normalizeSubscription(body: Partial<Subscription>) {
   const currency = body.currency;
   const cycle = body.cycle;
   const paidAt = body.paidAt;
-  const paymentMethod = body.paymentMethod?.trim() || "未记录";
+  const paymentMethod = body.paymentMethod?.trim() ?? "";
 
   if (
     !name ||
@@ -79,7 +79,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const body = (await request.json().catch(() => ({}))) as Partial<Subscription>;
   const item = normalizeSubscription(body);
   if (!item) {
-    return json({ error: "订阅信息不完整。" }, { status: 400 });
+    return json({ error: "订阅信息不完整。", code: "invalid_subscription" }, { status: 400 });
   }
 
   const id = createId();

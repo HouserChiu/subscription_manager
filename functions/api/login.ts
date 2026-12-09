@@ -18,7 +18,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const password = body.password ?? "";
 
   if (!email || !password) {
-    return json({ error: "请输入邮箱和密码。" }, { status: 400 });
+    return json({ error: "请输入邮箱和密码。", code: "missing_credentials" }, { status: 400 });
   }
 
   const user = await env.DB.prepare(
@@ -28,7 +28,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     .first<UserRow>();
 
   if (!user || !(await verifyPassword(password, user.password_hash, user.password_salt))) {
-    return json({ error: "邮箱或密码不正确。" }, { status: 401 });
+    return json({ error: "邮箱或密码不正确。", code: "invalid_credentials" }, { status: 401 });
   }
 
   const session = await createSession(env.DB, user.id);

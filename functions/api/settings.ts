@@ -57,7 +57,7 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env }) => {
     !rates ||
     currencies.some((currency) => typeof rates[currency] !== "number" || rates[currency] <= 0)
   ) {
-    return json({ error: "设置格式不正确。" }, { status: 400 });
+    return json({ error: "设置格式不正确。", code: "invalid_settings" }, { status: 400 });
   }
 
   await env.DB.prepare(
