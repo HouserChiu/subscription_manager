@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:pages": "npm run build && wrangler pages dev dist --d1 DB=ae59767c-8122-440b-b3ed-ddd01781cfe6 --port 8790",
+    "dev:pages": "npm run build && wrangler pages dev dist --d1 DB=ae59767c-8122-440b-b3ed-ddd01781cfe6 --d1 ACCOUNTS=c93faf45-1876-48d5-98a3-df9d575f8b28 --port 8790",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler pages deploy dist"

@@ -3,6 +3,8 @@ export type BillingCycle = "monthly" | "yearly";
 
 export type Env = {
   DB: D1Database;
+  // Shared aitrd.xyz accounts (owned by the aitrd-home Worker).
+  ACCOUNTS: D1Database;
 };
 
 export type User = {

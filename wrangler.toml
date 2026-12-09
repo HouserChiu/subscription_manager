@@ -6,3 +6,9 @@ pages_build_output_dir = "dist"
 binding = "DB"
 database_name = "subscription-board-db"
 database_id = "ae59767c-8122-440b-b3ed-ddd01781cfe6"
+
+# Shared aitrd.xyz accounts (owned by the aitrd-home Worker).
+[[d1_databases]]
+binding = "ACCOUNTS"
+database_name = "aitrd-accounts"
+database_id = "c93faf45-1876-48d5-98a3-df9d575f8b28"

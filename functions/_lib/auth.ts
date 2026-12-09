@@ -1,102 +1,69 @@
-import { Env, User } from "./types";
 import { readCookie } from "./http";
+import { seedSubscriptions } from "./seed";
+import { Env, User } from "./types";
 
+// Sign-in is handled by the aitrd.xyz account service (aitrd-home Worker),
+// which sets this cookie for the whole domain. Its database is bound here as
+// ACCOUNTS; this app's own users table only links account_id to local data.
+const SESSION_COOKIE = "aitrd_session";
 const encoder = new TextEncoder();
-
-function bytesToBase64(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(value: string) {
-  const binary = atob(value);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
 
 export function createId() {
   return crypto.randomUUID();
 }
 
-export function createToken() {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-function createSalt() {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return bytesToBase64(bytes);
-}
-
-export async function sha256(value: string) {
+async function sha256Hex(value: string) {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return bytesToBase64(new Uint8Array(digest));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function hashPassword(password: string, salt = createSalt()) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      hash: "SHA-256",
-      salt: base64ToBytes(salt),
-      iterations: 100_000,
-    },
-    key,
-    256,
-  );
+type Account = { id: string; email: string };
 
-  return {
-    hash: bytesToBase64(new Uint8Array(bits)),
-    salt,
-  };
+async function findAccount(env: Env, token: string) {
+  return env.ACCOUNTS.prepare(
+    `SELECT accounts.id, accounts.email FROM sessions
+     JOIN accounts ON accounts.id = sessions.account_id
+     WHERE sessions.token_hash = ? AND sessions.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     LIMIT 1`,
+  )
+    .bind(await sha256Hex(token))
+    .first<Account>();
 }
 
-export async function verifyPassword(password: string, hash: string, salt: string) {
-  const candidate = await hashPassword(password, salt);
-  return candidate.hash === hash;
-}
+// First visit from an account: create the local user with default settings
+// and the example subscriptions. Never adopt an unlinked user with the same
+// email — those were created before accounts existed.
+async function createLocalUser(env: Env, account: Account) {
+  const userId = createId();
+  const taken = await env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(account.email).first();
+  const email = taken ? `${account.email}#${account.id.slice(0, 8)}` : account.email;
 
-export async function createSession(db: D1Database, userId: string) {
-  const token = createToken();
-  const tokenHash = await sha256(token);
-  const maxAge = 60 * 60 * 24 * 30;
-  const expiresAt = new Date(Date.now() + maxAge * 1000).toISOString();
-
-  await db
-    .prepare("INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)")
-    .bind(createId(), userId, tokenHash, expiresAt)
-    .run();
-
-  return { token, maxAge };
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO users (id, email, password_hash, password_salt, account_id) VALUES (?, ?, '!', '', ?)",
+    ).bind(userId, email, account.id),
+    env.DB.prepare("INSERT INTO user_settings (user_id) VALUES (?)").bind(userId),
+    ...seedSubscriptions.map((item) =>
+      env.DB.prepare(
+        `INSERT INTO subscriptions
+          (id, user_id, name, amount, currency, cycle, paid_at, payment_method)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(createId(), userId, item.name, item.amount, item.currency, item.cycle, item.paidAt, item.paymentMethod),
+    ),
+  ]);
+  return userId;
 }
 
 export async function requireUser(request: Request, env: Env): Promise<User | null> {
-  const token = readCookie(request, "sb_session");
-  if (!token) {
-    return null;
-  }
+  const token = readCookie(request, SESSION_COOKIE);
+  if (!token) return null;
 
-  const tokenHash = await sha256(token);
-  const row = await env.DB.prepare(
-    `SELECT users.id, users.email
-     FROM sessions
-     JOIN users ON users.id = sessions.user_id
-     WHERE sessions.token_hash = ? AND sessions.expires_at > datetime('now')
-     LIMIT 1`,
-  )
-    .bind(tokenHash)
-    .first<User>();
+  const account = await findAccount(env, token);
+  if (!account) return null;
 
-  return row ?? null;
+  const local = await env.DB.prepare("SELECT id FROM users WHERE account_id = ?")
+    .bind(account.id)
+    .first<{ id: string }>();
+  const id = local?.id ?? (await createLocalUser(env, account));
+  return { id, email: account.email };
 }

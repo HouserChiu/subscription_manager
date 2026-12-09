@@ -121,6 +121,13 @@ function blankForm(): Subscription {
 
 const API_BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
+// Sign-in happens on the shared aitrd.xyz account page, which sends people back here.
+function accountHref(mode: "login" | "signup") {
+  const params = new URLSearchParams({ next: import.meta.env.BASE_URL });
+  if (mode === "signup") params.set("mode", "signup");
+  return `/account?${params.toString()}`;
+}
+
 let errorMessages: Record<string, string> = {};
 
 async function api<T>(path: string, init?: RequestInit, fallbackError = "Request failed"): Promise<T> {
@@ -205,10 +212,6 @@ export default function App() {
   const t = getMessages(lang);
   errorMessages = t.errors;
   const [user, setUser] = useState<User | null>(null);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authError, setAuthError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -283,31 +286,13 @@ export default function App() {
   const maxForecast = Math.max(...forecast.map((item) => item.total), 1);
   const dueSoonCount = upcoming.filter((item) => daysBetween(item.renewal, today) <= 30).length;
 
-  async function submitAuth(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setAuthError("");
-    setSaving(true);
-    try {
-      const result = await api<{ user: User }>(
-        authMode === "login" ? "/api/login" : "/api/register",
-        {
-          method: "POST",
-          body: JSON.stringify({ email: authEmail, password: authPassword }),
-        },
-        t.authFailed,
-      );
-      setUser(result.user);
-      setAuthPassword("");
-      await loadDashboard();
-    } catch (error) {
-      setAuthError(error instanceof Error ? error.message : t.authFailed);
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function logout() {
-    await api("/api/logout", { method: "POST" });
+    // The shared account service lives at the site root, outside API_BASE.
+    await fetch("/api/account/logout", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
     setUser(null);
     setSubscriptions([]);
     setDraft(blankForm());
@@ -411,68 +396,17 @@ export default function App() {
               ))}
             </ul>
           </section>
-          <form className="card auth-card" onSubmit={submitAuth}>
-            <div className="segmented" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === "login"}
-                onClick={() => {
-                  setAuthMode("login");
-                  setAuthError("");
-                }}
-              >
-                {t.signIn}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === "register"}
-                onClick={() => {
-                  setAuthMode("register");
-                  setAuthError("");
-                }}
-              >
-                {t.createAccount}
-              </button>
-            </div>
-            <label className="field">
-              <span>{t.email}</span>
-              <input
-                type="email"
-                autoComplete="email"
-                value={authEmail}
-                onChange={(event) => setAuthEmail(event.target.value)}
-                placeholder="you@example.com"
-                required
-              />
-            </label>
-            <label className="field">
-              <span>{t.password}</span>
-              <input
-                type="password"
-                autoComplete={authMode === "login" ? "current-password" : "new-password"}
-                value={authPassword}
-                onChange={(event) => setAuthPassword(event.target.value)}
-                placeholder={t.passwordHint}
-                required
-              />
-            </label>
-            {authError && <p className="error" role="alert">{authError}</p>}
-            <button className="btn btn-primary btn-block" type="submit" disabled={saving}>
-              {saving ? t.working : authMode === "login" ? t.signInCta : t.registerCta}
-            </button>
-            <button
-              className="text-button"
-              type="button"
-              onClick={() => {
-                setAuthMode(authMode === "login" ? "register" : "login");
-                setAuthError("");
-              }}
-            >
-              {authMode === "login" ? t.toRegister : t.toLogin}
-            </button>
-          </form>
+          <section className="card auth-card">
+            <h2>{t.getStarted}</h2>
+            <p className="muted">{t.accountNote}</p>
+            <a className="btn btn-primary btn-block" href={accountHref("login")}>
+              {t.signInCta}
+            </a>
+            <a className="btn btn-block" href={accountHref("signup")}>
+              {t.registerCta}
+            </a>
+            <p className="muted small">{t.returningNote}</p>
+          </section>
         </main>
       </>
     );

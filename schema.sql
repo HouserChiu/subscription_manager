@@ -3,8 +3,12 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- aitrd.xyz account this user belongs to; the password columns are legacy.
+  account_id TEXT
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_account_id ON users(account_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
